@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
-const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '运行灯']
+const tabs = ['片册厅', '线态板', '寄存墙', '对谈席', '节拍卷', '综合闸', '试炼单', '剧本台', '流程台', '运行灯']
 
 async function api(path, opts) {
   const res = await fetch(path, {
@@ -31,6 +31,10 @@ export default function App() {
   const [drills, setDrills] = useState([])
   const [drillRows, setDrillRows] = useState([])
   const [exportText, setExportText] = useState('')
+  const [scenarios, setScenarios] = useState([])
+  const [scenRows, setScenRows] = useState([])
+  const [flows, setFlows] = useState([])
+  const [flowRow, setFlowRow] = useState(null)
 
   const refreshStatus = useCallback(async () => {
     setStatus(await api('/api/status'))
@@ -57,6 +61,14 @@ export default function App() {
           const d = await api('/api/drills')
           setDrills(d.试炼 || [])
         }
+        if (name === '剧本台') {
+          const d = await api('/api/scenarios')
+          setScenarios(d.剧本 || [])
+        }
+        if (name === '流程台') {
+          const d = await api('/api/flows')
+          setFlows(d.流程 || [])
+        }
       } catch (e) {
         setFlash(String(e.message || e))
       } finally {
@@ -79,12 +91,62 @@ export default function App() {
     setFlash('')
     try {
       const r = await api('/api/sim/run', { method: 'POST' })
-      setWave({ 节拍: r.仿真?.节拍 || [], 摘要: r.仿真?.日志摘要, 通过: r.仿真?.通过 })
+      const sim = r.仿真 || {}
+      setWave({ 节拍: sim.节拍 || [], 摘要: sim.日志摘要, 通过: sim.通过 })
       setLimits(r.门槛)
-      setFlash(r.仿真?.日志摘要 || '仿真完成')
+      setFlash(
+        `剧本甲 · ${sim.通过 ? '通过' : '未过'} · 完整 ${sim.完整笔数} 笔 · 计数增量 ${sim.计数增量}`,
+      )
       await refreshStatus()
-      if (tab === '线态板' || tab === '对谈席') setLines(await api('/api/lines'))
-      if (tab === '寄存墙') setRegs(await api('/api/regs'))
+      setLines(await api('/api/lines'))
+      setRegs(await api('/api/regs'))
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runScenario(code) {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/scenario/run', {
+        method: 'POST',
+        body: JSON.stringify({ 编号: code }),
+      })
+      const row = r.剧本
+      setScenRows((prev) => [...prev.filter((x) => x.剧本 !== row.剧本), row])
+      setWave({ 节拍: row.节拍 || [], 摘要: row.日志摘要, 通过: row.通过 })
+      setLimits(r.门槛)
+      setRegs(await api('/api/regs'))
+      setLines(await api('/api/lines'))
+      setFlash(
+        `剧本${row.剧本} · ${row.通过 ? '通过' : '未过'} · 完整 ${row.完整笔数} · 增量 ${row.计数增量}`,
+      )
+      await refreshStatus()
+    } catch (e) {
+      setFlash(String(e.message || e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runFlow(code) {
+    setBusy(true)
+    setFlash('')
+    try {
+      const r = await api('/api/flow/run', {
+        method: 'POST',
+        body: JSON.stringify({ 编号: code }),
+      })
+      setFlowRow(r)
+      setLimits(r.门槛)
+      await refreshStatus()
+      const c = r.计数结论 || {}
+      setFlash(
+        `流程${r.名称} · 完整 ${c.完整笔数} · 增量 ${c.计数增量} · ${r.收口 ? '收口' : '未收口'}`,
+      )
     } catch (e) {
       setFlash(String(e.message || e))
     } finally {
@@ -353,6 +415,14 @@ export default function App() {
                 <div className="v">{(wave?.节拍 || []).length}</div>
               </div>
               <div className="card">
+                <div className="k">对谈笔数</div>
+                <div className="v">{wave?.对谈笔数 ?? '-'}</div>
+              </div>
+              <div className="card">
+                <div className="k">末态计数</div>
+                <div className="v">{wave?.末态计数 ?? '-'}</div>
+              </div>
+              <div className="card">
                 <div className="k">仿真</div>
                 <div className="v">{wave?.通过 ? '通过' : '未过'}</div>
               </div>
@@ -508,6 +578,210 @@ export default function App() {
                 </tbody>
               </table>
             </div>
+          </section>
+        )}
+
+        {tab === '剧本台' && (
+          <section className="panel">
+            <h2>剧本台</h2>
+            <p className="lead">
+              每遍结束核计数增量等于完整笔数；半截抬片选不加，连续两笔完整加二，完整读也计一笔。
+            </p>
+            <div className="toolbar">
+              <button className="action secondary" disabled={busy} onClick={() => loadTab('剧本台')}>
+                刷新剧本
+              </button>
+            </div>
+            <div className="scroll">
+              <table>
+                <thead>
+                  <tr>
+                    <th>剧本</th>
+                    <th>序列</th>
+                    <th>完整笔数</th>
+                    <th>半截笔数</th>
+                    <th>说明</th>
+                    <th>结果</th>
+                    <th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {scenarios.map((s) => {
+                    const hit = scenRows.find((x) => x.剧本 === s.编号)
+                    return (
+                      <tr key={s.编号}>
+                        <td>{s.剧本}</td>
+                        <td>{s.序列}</td>
+                        <td>{s.完整笔数}</td>
+                        <td>{s.半截笔数}</td>
+                        <td>{s.说明}</td>
+                        <td>
+                          {hit ? (
+                            <Badge
+                              ok={hit.通过}
+                              text={`${hit.通过 ? '通过' : '未过'} · 增量 ${hit.计数增量 ?? '-'}`}
+                            />
+                          ) : (
+                            <span className="muted">未跑</span>
+                          )}
+                        </td>
+                        <td>
+                          <button
+                            className="action secondary"
+                            disabled={busy}
+                            onClick={() => runScenario(s.编号)}
+                          >
+                            跑剧本
+                          </button>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {scenRows.length > 0 && (
+              <div className="kv" style={{ marginTop: '1rem' }}>
+                {scenRows.map((r) => (
+                  <div className="card" key={r.剧本}>
+                    <div className="k">剧本{r.剧本} · 对谈笔数</div>
+                    <div className="v">{r.仿真记录笔数 ?? '-'}</div>
+                    <div className="k" style={{ marginTop: '0.4rem' }}>
+                      墙面计数
+                    </div>
+                    <div className="v">{r.末态计数 ?? '-'}</div>
+                    <div className="k" style={{ marginTop: '0.4rem' }}>
+                      摘要增量
+                    </div>
+                    <div className="v">{r.计数增量 ?? '-'}</div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        )}
+
+        {tab === '流程台' && (
+          <section className="panel">
+            <h2>流程台</h2>
+            <p className="lead">
+              甲组从仿真起手，接对谈席、寄存墙、导出、综合；乙组从导出起手，接仿真、综合、对谈席、试炼单。
+            </p>
+            <div className="toolbar">
+              {flows.map((f) => (
+                <button
+                  key={f.编号}
+                  className="action"
+                  disabled={busy}
+                  onClick={() => runFlow(f.编号)}
+                >
+                  跑{f.名称}（{f.起手}起手）
+                </button>
+              ))}
+              <button className="action secondary" disabled={busy} onClick={() => loadTab('流程台')}>
+                刷新流程
+              </button>
+            </div>
+            {(flows || []).map((f) => (
+              <p className="lead" key={f.编号}>
+                {f.名称}：{f.序列}
+              </p>
+            ))}
+            {flowRow && (
+              <>
+                <div className="kv">
+                  <div className="card">
+                    <div className="k">流程</div>
+                    <div className="v">{flowRow.名称}</div>
+                  </div>
+                  <div className="card">
+                    <div className="k">完整笔数</div>
+                    <div className="v">{flowRow.计数结论?.完整笔数 ?? '-'}</div>
+                  </div>
+                  <div className="card">
+                    <div className="k">计数增量</div>
+                    <div className="v">{flowRow.计数结论?.计数增量 ?? '-'}</div>
+                  </div>
+                  <div className="card">
+                    <div className="k">同轮三处</div>
+                    <div className="v">
+                      {flowRow.计数三处?.对谈笔数 ?? '-'} / {flowRow.计数三处?.墙面计数 ?? '-'} /{' '}
+                      {flowRow.计数三处?.摘要计数 ?? '-'}
+                    </div>
+                  </div>
+                  <div className="card">
+                    <div className="k">摘要（同轮重导）</div>
+                    <div className="v">
+                      {flowRow.摘要?.摘要计数 ?? '-'} · 剧本 {flowRow.摘要?.剧本 ?? '-'}
+                    </div>
+                  </div>
+                  <div className="card">
+                    <div className="k">负例核（失败轮次不计入）</div>
+                    <div className="v">
+                      <Badge
+                        ok={flowRow.负例核?.通过}
+                        text={flowRow.负例核?.通过 ? '未计入' : '已计入'}
+                      />
+                      <span style={{ fontSize: '0.85rem' }}>
+                        {' '}
+                        失败增量合计 {flowRow.负例核?.失败轮次增量合计 ?? 0} · 本轮{' '}
+                        {flowRow.负例核?.本轮计入增量 ?? '-'}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="card">
+                    <div className="k">收口</div>
+                    <div className="v">
+                      <Badge ok={flowRow.收口} text={flowRow.收口 ? '收口' : '未收口'} />
+                    </div>
+                  </div>
+                </div>
+                <div className="scroll" style={{ marginTop: '1rem' }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>步骤</th>
+                        <th>结果</th>
+                        <th>读数</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(flowRow.步骤读数 || []).map((st) => (
+                        <tr key={st.步骤}>
+                          <td>{st.步骤}</td>
+                          <td>{st.结果}</td>
+                          <td>
+                            {st.计数增量 != null ? `增量 ${st.计数增量} · 完整 ${st.完整笔数}` : ''}
+                            {st.计数 != null ? `计数 ${st.计数}` : ''}
+                            {st.摘要计数 != null ? `摘要计数 ${st.摘要计数}` : ''}
+                            {st.锁存告警 != null ? `锁存 ${st.锁存告警}` : ''}
+                            {st.未过条数 != null ? `未过 ${st.未过条数}` : ''}
+                            {st.节拍行数 != null ? `节拍 ${st.节拍行数} 行` : ''}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="kv" style={{ marginTop: '0.75rem' }}>
+                  {(flowRow.必现试炼 || []).map((d) => (
+                    <div className="card" key={d.编号}>
+                      <div className="k">
+                        {d.编号} {d.标题} {d.核对通过 ? <Badge ok text="过" /> : <Badge ok={false} text="未过" />}
+                      </div>
+                      <div className="v" style={{ fontSize: '0.9rem' }}>{d.说明}</div>
+                    </div>
+                  ))}
+                </div>
+                <p className="lead" style={{ marginTop: '0.75rem' }}>
+                  运行灯：仿真 {flowRow.运行灯?.当前?.仿真 ?? 0}（+
+                  {flowRow.运行灯?.仿真增长 ?? 0}）· 综合 {flowRow.运行灯?.当前?.综合 ?? 0}（+
+                  {flowRow.运行灯?.综合增长 ?? 0}）· 试炼 {flowRow.运行灯?.当前?.试炼 ?? 0}（+
+                  {flowRow.运行灯?.试炼增长 ?? 0}）· 收口{' '}
+                  {flowRow.运行灯?.收口 ? '是' : '否'}
+                </p>
+              </>
+            )}
           </section>
         )}
 

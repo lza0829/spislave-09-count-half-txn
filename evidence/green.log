@@ -1,0 +1,24 @@
+# 绿态：半截不加 / 完整各加一 / 连续两笔加二
+# 时刻：2026-12-10 08:53:59
+# RTL：rtl/spi_slave.v（修复后）
+## 剧本 jia
+SCRIPT script=jia name=jia complete=3 sim_complete=3 half=1 start=00000000 final=03 delta=3 expected_delta=3 flags=01 fail=0
+SCENARIO script=jia complete=3 half=1 count=03 delta=3 fail=0
+## 剧本 yi
+SCRIPT script=yi name=yi complete=2 sim_complete=2 half=2 start=00000000 final=02 delta=2 expected_delta=2 flags=01 fail=0
+SCENARIO script=yi complete=2 half=2 count=02 delta=2 fail=0
+## 剧本 bing
+SCRIPT script=bing name=bing complete=2 sim_complete=2 half=0 start=00000000 final=02 delta=2 expected_delta=2 flags=00 fail=0
+SCENARIO script=bing complete=2 half=0 count=02 delta=2 fail=0
+## 剧本 lin
+SCRIPT script=lin name=lin complete=4 half=0 isolation=1 reset_to_zero=1 fail=0
+SCENARIO script=lin complete=3 half=0 count=00 delta=0 fail=0
+## 剧本 wrap
+SCRIPT script=wrap name=wrap complete=256 sim_complete=256 half=0 start=00000000 final=00 delta=0 expected_delta=0 flags=00 fail=0
+SCENARIO script=wrap complete=256 half=0 count=00 delta=0 fail=0
+## 剧本 neg
+FAIL count-txn tag=neg expected=3 got=02
+FAIL txn-vs-wall name=neg expected=3 observed=2
+SCRIPT script=neg name=neg complete=2 sim_complete=2 half=0 start=00000000 final=02 delta=2 expected_delta=3 flags=00 fail=2
+SCENARIO script=neg complete=2 half=0 count=02 delta=2 fail=2
+FAIL count=2

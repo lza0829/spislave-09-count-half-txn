@@ -1,5 +1,6 @@
 // SPI 从设备（系统时钟域）：片选采样 → 移位装帧 → 寄存器读写
 // CPOL/CPHA 决定采样边与更新边；身份寄存器只读
+// 计数只在完整收口的写/读交易上 +1；半截抬片选不计数，只记半截标志
 module spi_slave #(
     parameter CPOL = 0,
     parameter CPHA = 0,
@@ -30,6 +31,8 @@ module spi_slave #(
     reg [2:0] bit_cnt;
     reg [7:0] sh_in;
     reg [7:0] sh_out;
+    reg [7:0] data_byte;   // 数据字节锁存：等收口更新边才落寄存器
+    reg       data_full;   // 数据字节 8 位采样齐全
     reg       is_write;
     reg [6:0] addr;
     reg       sclk_q;
@@ -44,6 +47,7 @@ module spi_slave #(
     wire [7:0] sample_byte = {sh_in[6:0], mosi};
     wire [2:0] addr_idx = sample_byte[2:0];
     wire [2:0] write_idx = addr[2:0];
+    wire protected_write = (addr == 7'd0) || (addr >= REG_N);
 
     assign reg_id     = regs[0];
     assign reg_status = regs[1];
@@ -60,6 +64,8 @@ module spi_slave #(
             bit_cnt <= 3'd0;
             sh_in <= 8'h00;
             sh_out <= 8'h00;
+            data_byte <= 8'h00;
+            data_full <= 1'b0;
             is_write <= 1'b0;
             addr <= 7'd0;
             sclk_q <= CPOL[0];
@@ -79,10 +85,28 @@ module spi_slave #(
             cs_q <= cs_n;
 
             if (cs_rise) begin
-                if (state != ST_IDLE)
+                if (state == ST_DATA && data_full && (CPHA == 1)) begin
+                    // CPHA=1 的最后采样边就是帧尾，没有额外更新边：片选收口即提交
+                    if (is_write && !protected_write) begin
+                        regs[write_idx] <= data_byte;
+                        if (addr == 7'd3)
+                            regs[6] <= data_byte;
+                    end else if (is_write) begin
+                        regs[5] <= regs[5] | 8'h02;
+                    end
+                    regs[4] <= regs[4] + 8'd1;
+                end else if (state == ST_DATA) begin
+                    // 数据帧采样全但收口更新边未到，或数据字节只采了半截：不计数
                     regs[5] <= regs[5] | 8'h01;
+                end else if (state == ST_CMD && bit_cnt != 3'd0) begin
+                    // 命令帧只移了半截：记半截，不计数
+                    regs[5] <= regs[5] | 8'h01;
+                end
                 state <= ST_IDLE;
                 bit_cnt <= 3'd0;
+                data_full <= 1'b0;
+                sh_in <= 8'h00;
+                sh_out <= 8'h00;
                 busy <= 1'b0;
                 miso <= 1'b0;
                 regs[1] <= 8'h00;
@@ -95,6 +119,7 @@ module spi_slave #(
                     bit_cnt <= 3'd0;
                     sh_in <= 8'h00;
                     sh_out <= 8'hFF;
+                    data_full <= 1'b0;
                     miso <= 1'b1;
                 end else begin
                     if (sample_edge) begin
@@ -114,17 +139,9 @@ module spi_slave #(
                                     sh_out <= 8'h00;
                                 end
                             end else if (state == ST_DATA) begin
-                                if (is_write) begin
-                                    if (addr == 7'd0 || addr >= REG_N) begin
-                                        regs[5] <= regs[5] | 8'h02;
-                                    end else begin
-                                        regs[write_idx] <= sample_byte;
-                                        if (addr == 7'd3)
-                                            regs[6] <= sample_byte;
-                                    end
-                                end
-                                regs[4] <= regs[4] + 8'd1;
-                                state <= ST_IDLE;
+                                // 数据字节先锁存，不落寄存器：等收口更新边
+                                data_byte <= sample_byte;
+                                data_full <= 1'b1;
                                 bit_cnt <= 3'd0;
                             end
                         end else begin
@@ -133,7 +150,22 @@ module spi_slave #(
                     end
 
                     if (update_edge) begin
-                        if (state == ST_DATA && is_write == 1'b0) begin
+                        if (state == ST_DATA && data_full) begin
+                            // 收口更新边：整帧提交，写/读各计一笔
+                            if (is_write && !protected_write) begin
+                                regs[write_idx] <= data_byte;
+                                if (addr == 7'd3)
+                                    regs[6] <= data_byte;
+                            end else if (is_write) begin
+                                regs[5] <= regs[5] | 8'h02;
+                            end
+                            regs[4] <= regs[4] + 8'd1;
+                            // 同一片选窗内下一帧从命令重置起
+                            state <= ST_CMD;
+                            bit_cnt <= 3'd0;
+                            sh_in <= 8'h00;
+                            data_full <= 1'b0;
+                        end else if (state == ST_DATA && is_write == 1'b0) begin
                             miso <= sh_out[7];
                             sh_out <= {sh_out[6:0], 1'b0};
                         end else if (state == ST_CMD) begin

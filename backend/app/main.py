@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from .catalog import DRILLS, INSTANCES
+from .catalog import DRILLS, FLOWS, INSTANCES, SCENARIOS
 from .workspace import SpiWorkspace
 
 ROOT = Path(
@@ -36,11 +36,20 @@ class DrillBody(BaseModel):
     编号: str = Field(min_length=1)
 
 
+class ScenarioBody(BaseModel):
+    编号: str = Field(min_length=1)
+
+
+class FlowBody(BaseModel):
+    编号: str = Field(min_length=1)
+
+
 def _gates(extra: dict[str, Any] | None = None) -> dict[str, Any]:
-    sim = (extra or {}).get("仿真") or ws._last_sim
-    synth = (extra or {}).get("综合") or ws._last_synth
+    extra = extra or {}
+    sim = extra["仿真"] if "仿真" in extra else ws._last_sim
+    synth = extra["综合"] if "综合" in extra else ws._last_synth
     if sim is None:
-        sim = {"通过": False, "失败条数": 1, "耗时毫秒": ws.stats.last_sim_ms}
+        sim = {"通过": False, "失败条数": 1, "耗时毫秒": ws.stats.last_sim_ms, "三处对齐": False}
     if synth is None:
         synth = {"通过": False, "锁存告警": 1, "耗时毫秒": ws.stats.last_synth_ms}
     fail_n = int((extra or {}).get("未过条数", sim.get("失败条数") or 0))
@@ -48,13 +57,21 @@ def _gates(extra: dict[str, Any] | None = None) -> dict[str, Any]:
     sim_ms = float(sim.get("耗时毫秒") or 0)
     synth_ms = float(synth.get("耗时毫秒") or 0)
     latch = int(synth.get("锁存告警") or 0)
+    # 计数三处对齐作为独立门闩：剧本笔数、仿真记录笔数、墙面增量须相等
+    aligned = bool(sim.get("三处对齐"))
     return {
         "进程异常": {"通过": faults == 0, "实际": faults, "上限": 0, "说明": "仿真/综合不得异常退出"},
         "仿真对拍": {
             "通过": bool(sim.get("通过")) and fail_n == 0,
             "实际": fail_n,
             "上限": 0,
-            "说明": "波形节拍与期望寄存器须一致",
+            "说明": "波形节拍与期望寄存器须一致；失败轮次不得计入计数增量",
+        },
+        "计数对齐": {
+            "通过": aligned,
+            "实际": 0 if aligned else 1,
+            "上限": 0,
+            "说明": "完整笔数、仿真记录笔数、计数增量三处须同轮相等",
         },
         "锁存告警": {
             "通过": latch == 0 and bool(synth.get("通过")),
@@ -119,9 +136,51 @@ def wave():
 
 @app.post("/api/sim/run")
 def sim_run():
-    sim = ws.run_sim()
+    sim = ws.run_scenario("jia")
     gates = _gates({"仿真": sim})
     return {"仿真": sim, "门槛": gates}
+
+
+@app.post("/api/scenario/run")
+def scenario_run(body: ScenarioBody):
+    try:
+        row = ws.run_scenario(body.编号)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    gates = _gates({"仿真": row})
+    return {"剧本": row, "门槛": gates}
+
+
+@app.get("/api/scenarios")
+def scenarios():
+    return {"剧本": SCENARIOS, "末轮": ws._last_runs}
+
+
+@app.post("/api/round/open")
+def round_open():
+    return ws.open_round()
+
+
+@app.get("/api/round")
+def round_view():
+    return ws.round_view()
+
+
+@app.post("/api/flow/run")
+def flow_run(body: FlowBody):
+    try:
+        row = ws.run_flow(body.编号)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    # 流程的计数三处对齐口径与曲线不同：流程按本剧本末态核，不另跑台
+    gates = _gates({"仿真": ws._last_sim or {}, "综合": ws._last_synth or {}})
+    row["门槛"] = gates
+    return row
+
+
+@app.get("/api/flows")
+def flows():
+    return {"流程": FLOWS, "剧本": SCENARIOS}
 
 
 @app.post("/api/synth/run")
@@ -171,32 +230,4 @@ def drill_all():
 
 @app.get("/api/export/summary")
 def export_summary():
-    if ws._last_sim is None:
-        ws.run_sim()
-    if ws._last_synth is None:
-        ws.run_synth()
-    gates = _gates({})
-    sim = ws._last_sim or {}
-    synth = ws._last_synth or {}
-    lines = [
-        "片从 · 片况摘要",
-        f"时间：{time.strftime('%Y-%m-%d %H:%M:%S')}",
-        f"仿真：{'通过' if sim.get('通过') else '未过'} · 失败 {sim.get('失败条数')}",
-        f"末态身份：{sim.get('末态身份')} · 数据：{sim.get('末态数据')} · 标志：{sim.get('末态标志')}",
-        f"综合：{'通过' if synth.get('通过') else '未过'} · 锁存告警 {synth.get('锁存告警')}",
-        "门闩：",
-    ]
-    for name, g in gates.items():
-        lines.append(f"- {name}：{'过' if g['通过'] else '未过'} · {g['说明']}")
-    lines.append("实例：")
-    for inst in INSTANCES:
-        lines.append(
-            f"- 〔{inst['编号']}〕{inst['片名']} · {inst['时钟极性']}/{inst['采样相位']}"
-        )
-    text = "\n".join(lines)
-    return {
-        "标题": "片况摘要",
-        "正文": text,
-        "行": [{"内容": ln} for ln in lines],
-        "整包通过": all(g["通过"] for g in gates.values()),
-    }
+    return ws.export_view()
